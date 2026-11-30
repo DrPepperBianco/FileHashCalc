@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version für ein Release, z. B. 1.0.0 (leer lassen = nur bauen)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -24,14 +29,34 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Determine release
+        id: rel
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          elif [[ -n "$INPUT_VERSION" ]]; then
+            TAG="v${INPUT_VERSION#v}"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Ungültige Version '$TAG' (erwartet z. B. 1.0.0)"; exit 1
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
       - name: Build
         run: dotnet build FileHashCalc.slnx -c Release
 
       - name: Publish
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${{ steps.rel.outputs.version }}"
           COMMON="FileHashCalc/FileHashCalc.csproj -c Release -r win-x64 -p:PublishSingleFile=true -p:DebugType=none -p:Version=$VERSION"
           dotnet publish $COMMON --self-contained false -o out/fd
           dotnet publish $COMMON --self-contained true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/sc
@@ -41,10 +66,11 @@ jobs:
           cp THIRD-PARTY-NOTICES.txt release/
 
       - name: Create release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rel.outputs.tag }}
         run: |
           cat > notes.md <<'NOTES'
           ## Downloads
@@ -63,4 +89,5 @@ jobs:
           Die Standalone-Version enthält die .NET Runtime von Microsoft / .NET Foundation (MIT, https://github.com/dotnet/runtime).
           Details siehe `THIRD-PARTY-NOTICES.txt`.
           NOTES
-          gh release create "$GITHUB_REF_NAME" release/* --title "FileHashCalc $GITHUB_REF_NAME" --notes-file notes.md
+          # Legt den Tag bei manuellem Start auf dem gebauten Commit an
+          gh release create "$TAG" release/* --target "$GITHUB_SHA" --title "FileHashCalc $TAG" --notes-file notes.md
