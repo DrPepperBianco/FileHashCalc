@@ -1,0 +1,66 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_NOLOGO: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build
+        run: dotnet build FileHashCalc.slnx -c Release
+
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          COMMON="FileHashCalc/FileHashCalc.csproj -c Release -r win-x64 -p:PublishSingleFile=true -p:DebugType=none -p:Version=$VERSION"
+          dotnet publish $COMMON --self-contained false -o out/fd
+          dotnet publish $COMMON --self-contained true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/sc
+          mkdir release
+          cp out/fd/FileHashCalc.exe release/FileHashCalc-win-x64.exe
+          cp out/sc/FileHashCalc.exe release/FileHashCalc-win-x64-standalone.exe
+          cp THIRD-PARTY-NOTICES.txt release/
+
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          ## Downloads
+
+          | Datei | Beschreibung |
+          |---|---|
+          | `FileHashCalc-win-x64.exe` | Klein, benötigt die [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) |
+          | `FileHashCalc-win-x64-standalone.exe` | Läuft ohne installierte .NET-Runtime (größer) |
+
+          Die EXE-Dateien sind nicht signiert. Windows SmartScreen zeigt beim ersten Start ggf. eine Warnung („Weitere Informationen“ → „Trotzdem ausführen“).
+
+          ## Lizenzen
+
+          FileHashCalc steht unter der MIT-Lizenz.
+          Verwendete Icons: Material Design Icons von Pictogrammers (Apache 2.0, https://github.com/Templarian/MaterialDesign).
+          Die Standalone-Version enthält die .NET Runtime von Microsoft / .NET Foundation (MIT, https://github.com/dotnet/runtime).
+          Details siehe `THIRD-PARTY-NOTICES.txt`.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" release/* --title "FileHashCalc $GITHUB_REF_NAME" --notes-file notes.md
