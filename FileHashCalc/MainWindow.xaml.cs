@@ -4,6 +4,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace FileHashCalc;
@@ -11,7 +12,9 @@ namespace FileHashCalc;
 public partial class MainWindow : Window
 {
     private readonly ObservableCollection<HashResult> _results = [];
-    private CancellationTokenSource? _cts;
+    private readonly HashQueue _queue = new();
+    private readonly List<string> _failures = [];
+    private readonly DispatcherTimer _progressTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private Dictionary<string, Brush?> _colorMap = new(StringComparer.OrdinalIgnoreCase);
 
     // Material Design Icons (Apache 2.0) — viewBox 0 0 24 24
@@ -39,6 +42,11 @@ public partial class MainWindow : Window
         _results.CollectionChanged += Results_CollectionChanged;
         ResultsGrid.ItemsSource = _results;
         RefreshColors();
+
+        _queue.FileCompleted += Queue_FileCompleted;
+        _queue.FileFailed += Queue_FileFailed;
+        _queue.Drained += Queue_Drained;
+        _progressTimer.Tick += (_, _) => UpdateProgress();
     }
 
     private void Results_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -82,55 +90,65 @@ public partial class MainWindow : Window
         }
     }
 
-    public async Task HashFilesAsync(IEnumerable<string> filePaths)
+    /// <summary>Appends files to the central hash queue. Can be called while a calculation is running.</summary>
+    public void EnqueueFiles(IEnumerable<string> filePaths)
     {
         var algorithm = (string)AlgorithmCombo.SelectedItem;
-        var files = filePaths.Where(File.Exists).ToList();
-
-        if (files.Count == 0)
+        if (_queue.Enqueue(filePaths, algorithm) == 0)
             return;
 
-        _cts = new CancellationTokenSource();
-        ProgressBar.Visibility = Visibility.Visible;
-        ProgressBar.Value = 0;
-        BtnSelectFiles.IsEnabled = false;
-
-        try
+        if (!_progressTimer.IsEnabled)
         {
-            for (int i = 0; i < files.Count; i++)
-            {
-                var file = files[i];
-                StatusText.Text = $"Berechne {Path.GetFileName(file)} ({i + 1}/{files.Count})...";
-
-                var progress = new Progress<double>(p =>
-                {
-                    var overall = ((double)i + p) / files.Count * 100;
-                    ProgressBar.Value = overall;
-                });
-
-                var result = await HashService.ComputeHashAsync(
-                    file, algorithm, progress, _cts.Token);
-
-                _results.Insert(0, result);
-            }
-
-            SaveResults();
-            StatusText.Text = $"{files.Count} Datei(en) berechnet";
+            ProgressBar.Value = 0;
+            ProgressBar.Visibility = Visibility.Visible;
+            _progressTimer.Start();
         }
-        catch (OperationCanceledException)
+
+        UpdateProgress();
+    }
+
+    private void UpdateProgress()
+    {
+        if (!_queue.IsBusy)
+            return;
+
+        ProgressBar.Value = _queue.Progress * 100;
+
+        var running = _queue.Running;
+        var names = running.Count switch
         {
-            StatusText.Text = "Abgebrochen";
-        }
-        catch (Exception exc)
+            0 => "",
+            1 => running[0].FileName,
+            2 => $"{running[0].FileName}, {running[1].FileName}",
+            _ => $"{running[0].FileName} und {running.Count - 1} weitere",
+        };
+        var current = Math.Min(_queue.DoneCount + Math.Max(running.Count, 1), _queue.TotalCount);
+        StatusText.Text = $"Berechne {names} ({current}/{_queue.TotalCount})...";
+    }
+
+    private void Queue_FileCompleted(HashResult result) => _results.Insert(0, result);
+
+    private void Queue_FileFailed(string filePath, Exception exc) =>
+        _failures.Add($"{Path.GetFileName(filePath)}: {exc.Message}");
+
+    private void Queue_Drained(HashQueueSummary summary)
+    {
+        _progressTimer.Stop();
+        ProgressBar.Visibility = Visibility.Collapsed;
+        SaveResults();
+
+        StatusText.Text = summary.Failed == 0
+            ? $"{summary.Completed} Datei(en) berechnet"
+            : $"{summary.Completed} Datei(en) berechnet, {summary.Failed} fehlgeschlagen";
+
+        if (_failures.Count > 0)
         {
-            MessageBox.Show(exc.Message, "Fehler", MessageBoxButton.OK, MessageBoxImage.Error);
-            StatusText.Text = "Fehler bei Berechnung";
-        }
-        finally
-        {
-            ProgressBar.Visibility = Visibility.Collapsed;
-            BtnSelectFiles.IsEnabled = true;
-            _cts = null;
+            const int maxListed = 10;
+            var text = string.Join(Environment.NewLine, _failures.Take(maxListed));
+            if (_failures.Count > maxListed)
+                text += $"{Environment.NewLine}... und {_failures.Count - maxListed} weitere";
+            _failures.Clear();
+            MessageBox.Show(text, "Fehler bei Berechnung", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -145,7 +163,7 @@ public partial class MainWindow : Window
 
         if (dialog.ShowDialog() == true)
         {
-            _ = HashFilesAsync(dialog.FileNames);
+            EnqueueFiles(dialog.FileNames);
         }
     }
 
@@ -172,7 +190,7 @@ public partial class MainWindow : Window
     {
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
         {
-            _ = HashFilesAsync(files);
+            EnqueueFiles(files);
         }
     }
 

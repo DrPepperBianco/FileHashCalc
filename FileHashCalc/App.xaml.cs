@@ -21,7 +21,7 @@ public partial class App : Application
     private const int SW_RESTORE = 9;
     private SingleInstance? _singleInstance;
 
-    protected override async void OnStartup(StartupEventArgs e)
+    protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
@@ -39,11 +39,11 @@ public partial class App : Application
 
         _singleInstance.FilesReceived += files =>
         {
-            mainWindow.Dispatcher.Invoke(async () =>
+            mainWindow.Dispatcher.Invoke(() =>
             {
                 if (SettingsStore.Load().BringToFront)
                     BringToFront(mainWindow);
-                await mainWindow.HashFilesAsync(files);
+                mainWindow.EnqueueFiles(files);
             });
         };
 
@@ -52,7 +52,7 @@ public partial class App : Application
 
         if (e.Args.Length > 0)
         {
-            await mainWindow.HashFilesAsync(e.Args);
+            mainWindow.EnqueueFiles(e.Args);
         }
     }
 
