@@ -77,8 +77,8 @@ jobs:
 
           | Datei | Beschreibung |
           |---|---|
-          | `FileHashCalc-win-x64.exe` | Klein, benötigt die [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) |
-          | `FileHashCalc-win-x64-standalone.exe` | Läuft ohne installierte .NET-Runtime (größer) |
+          | `FileHashCalc-win-x64.exe` | Benötigt die [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) |
+          | `FileHashCalc-win-x64-standalone.exe` | Self-Contained – läuft ohne installierte .NET-Runtime |
 
           Die EXE-Dateien sind nicht signiert. Windows SmartScreen zeigt beim ersten Start ggf. eine Warnung („Weitere Informationen“ → „Trotzdem ausführen“).
 
