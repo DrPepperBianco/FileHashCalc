@@ -61,8 +61,8 @@ jobs:
           dotnet publish $COMMON --self-contained false -o out/fd
           dotnet publish $COMMON --self-contained true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/sc
           mkdir release
-          cp out/fd/FileHashCalc.exe release/FileHashCalc-win-x64.exe
-          cp out/sc/FileHashCalc.exe release/FileHashCalc-win-x64-standalone.exe
+          cp out/fd/FileHashCalc.exe release/FileHashCalc.exe
+          cp out/sc/FileHashCalc.exe release/FileHashCalc-self-contained.exe
           cp THIRD-PARTY-NOTICES.txt release/
 
       - name: Create release
@@ -77,16 +77,16 @@ jobs:
 
           | Datei | Beschreibung |
           |---|---|
-          | `FileHashCalc-win-x64.exe` | Benötigt die [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) |
-          | `FileHashCalc-win-x64-standalone.exe` | Self-Contained – läuft ohne installierte .NET-Runtime |
+          | `FileHashCalc.exe` | Benötigt die [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) |
+          | `FileHashCalc-self-contained.exe` | Self-Contained – läuft ohne installierte .NET-Runtime |
 
-          Die EXE-Dateien sind nicht signiert. Windows SmartScreen zeigt beim ersten Start ggf. eine Warnung („Weitere Informationen“ → „Trotzdem ausführen“).
+          Beide EXE-Dateien sind für Windows x64 (laufen auch auf Windows on ARM per Emulation). Sie sind nicht signiert. Windows SmartScreen zeigt beim ersten Start ggf. eine Warnung („Weitere Informationen“ → „Trotzdem ausführen“).
 
           ## Lizenzen
 
           FileHashCalc steht unter der MIT-Lizenz.
           Verwendete Icons: Material Design Icons von Pictogrammers (Apache 2.0, https://github.com/Templarian/MaterialDesign).
-          Die Standalone-Version enthält die .NET Runtime von Microsoft / .NET Foundation (MIT, https://github.com/dotnet/runtime).
+          Die Self-Contained-Version enthält die .NET Runtime von Microsoft / .NET Foundation (MIT, https://github.com/dotnet/runtime).
           Details siehe `THIRD-PARTY-NOTICES.txt`.
           NOTES
           # Legt den Tag bei manuellem Start auf dem gebauten Commit an

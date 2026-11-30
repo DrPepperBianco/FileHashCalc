@@ -16,4 +16,4 @@ Icons: Material Design Icons
   Source: https://github.com/dotnet/runtime, https://github.com/dotnet/wpf
   Third-party notices: https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT
 
-  Included only in the self-contained build (FileHashCalc-win-x64-standalone.exe).
+  Included only in the self-contained build (FileHashCalc-self-contained.exe).
