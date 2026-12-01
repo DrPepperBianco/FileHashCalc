@@ -23,6 +23,7 @@ public partial class SettingsWindow : Window
         ChkBringToFront.IsChecked = _settings.BringToFront;
 
         UpdateRegistrationButtons();
+        UpdateArchiveInfo();
 
         _initialized = true;
     }
@@ -85,6 +86,30 @@ public partial class SettingsWindow : Window
             ? "Entfernen" : "Registrieren";
         BtnSendTo.Content = ContextMenuRegistrar.IsSendToRegistered()
             ? "Entfernen" : "Registrieren";
+    }
+
+    private void UpdateArchiveInfo() =>
+        ArchiveInfo.Text = $"{HashArchive.Count} gespeicherte Hashes. Auch nach „Liste leeren“ bleiben sie erhalten; " +
+                           "unveränderte Dateien werden daraus ohne Neuberechnung erkannt.";
+
+    private void BtnArchiveCleanup_Click(object sender, RoutedEventArgs e)
+    {
+        var removed = HashArchive.RemoveMissingLocalFiles();
+        UpdateArchiveInfo();
+        MessageBox.Show($"{removed} Eintrag/Einträge nicht mehr vorhandener Dateien entfernt.\n" +
+                        "Einträge von entfernten Rechnern (SSH) werden dabei nicht geprüft.",
+            "Hash-Archiv", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void BtnArchiveClear_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show($"Alle {HashArchive.Count} gespeicherten Hashes endgültig löschen?\n" +
+                            "Die aktuelle Liste im Hauptfenster bleibt erhalten.",
+                "Archiv löschen", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+
+        HashArchive.Clear();
+        UpdateArchiveInfo();
     }
 
     private void SaveSettings() => SettingsStore.Save(_settings);
