@@ -30,7 +30,7 @@
             <StackPanel Orientation="Horizontal">
                 <TextBlock Text="File Hash Calculator" FontSize="18" FontWeight="SemiBold"
                            Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
-                <TextBlock Text="  —  Dateien hierher ziehen oder Dateien auswählen"
+                <TextBlock Text="  —  Dateien oder Ordner hierher ziehen, auswählen oder Pfad eingeben"
                            VerticalAlignment="Center" Foreground="{DynamicResource SubtleForeground}" FontSize="12"/>
             </StackPanel>
             <Button x:Name="BtnThemeCycle" Grid.Column="2"
@@ -58,9 +58,36 @@
                       VerticalAlignment="Center" Margin="0,0,12,0"
 />
 
+            <!-- Path input: local file/folder or user@host:/path -->
+            <Grid Grid.Column="2" Margin="0,0,6,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="PathInput" VerticalContentAlignment="Center" Padding="4,2"
+                         KeyDown="PathInput_KeyDown"
+                         ToolTip="Datei oder Ordner, z. B. D:\Filme\film.mkv&#10;oder per SSH: martin@nostromo:/media/filme/film.mkv&#10;Enter fügt zur Warteschlange hinzu"/>
+                <TextBlock Text="Pfad oder benutzer@rechner:/pfad eingeben …" IsHitTestVisible="False"
+                           VerticalAlignment="Center" Margin="7,0,0,0" FontSize="12"
+                           Foreground="{DynamicResource SubtleForeground}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Text, ElementName=PathInput}" Value="">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <Button Grid.Column="1" Content="Hinzufügen" Click="BtnAddPath_Click" Margin="6,0,0,0"/>
+            </Grid>
+
             <Button x:Name="BtnSelectFiles" Grid.Column="3" Content="Dateien auswählen..."
                     Click="BtnSelectFiles_Click" Margin="0,0,6,0"/>
-            <Button x:Name="BtnClearHistory" Grid.Column="4" Content="Verlauf löschen"
+            <Button x:Name="BtnClearHistory" Grid.Column="4" Content="Liste leeren"
+                    ToolTip="Leert nur die Liste – die Hashes bleiben im Archiv gespeichert"
                     Click="BtnClearHistory_Click"/>
         </Grid>
 
@@ -90,7 +117,15 @@
                 <ContextMenu>
                     <MenuItem Header="Hash kopieren" Click="CopyHash_Click"/>
                     <MenuItem Header="Zeile kopieren" Click="CopyRow_Click"/>
-                    <MenuItem Header="Eintrag entfernen" Click="RemoveEntry_Click"/>
+                    <Separator/>
+                    <MenuItem Header="Neu berechnen" Click="Recalculate_Click"
+                              ToolTip="Hash erneut berechnen, auch wenn die Datei unverändert ist"/>
+                    <MenuItem Header="Als Prüfsummendatei exportieren..." Click="Export_Click"
+                              ToolTip="Mehrere markierte Einträge oder sonst die ganze Liste, z. B. für sha256sum -c"/>
+                    <Separator/>
+                    <MenuItem Header="Aus Liste entfernen" Click="RemoveEntry_Click"
+                              ToolTip="Nur aus der Liste – der Hash bleibt im Archiv"/>
+                    <MenuItem Header="Endgültig löschen (auch aus Archiv)" Click="DeleteEntryPermanently_Click"/>
                 </ContextMenu>
             </DataGrid.ContextMenu>
             <DataGrid.Columns>
@@ -136,6 +171,19 @@
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource GridCellForeground}"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="Quelle" Binding="{Binding Source}" Width="60">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{DynamicResource SubtleForeground}"/>
+                            <Setter Property="ToolTip" Value="Datei unverändert – Hash aus dem Archiv übernommen (Zeitpunkt = ursprüngliche Berechnung)"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource SelectionForeground}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>

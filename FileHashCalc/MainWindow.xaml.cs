@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -39,6 +40,18 @@ public partial class MainWindow : Window
         AlgorithmCombo.SelectedItem = settings.DefaultAlgorithm;
 
         _results = new ObservableCollection<HashResult>(ResultStore.Load());
+
+        // First start with archive: take over the hashes already in the list.
+        // (Count loads the archive, which sets IsNew.)
+        if (HashArchive.Count == 0 && HashArchive.IsNew)
+        {
+            foreach (var result in _results)
+            {
+                if (HashArchive.Find(result.FilePath, result.Algorithm) == null)
+                    HashArchive.Add(result);
+            }
+            HashArchive.Save();
+        }
         _results.CollectionChanged += Results_CollectionChanged;
         ResultsGrid.ItemsSource = _results;
         RefreshColors();
@@ -91,11 +104,16 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Appends files to the central hash queue. Can be called while a calculation is running.</summary>
-    public void EnqueueFiles(IEnumerable<string> filePaths)
+    /// <param name="filePaths">Files, folders or <c>user@host:/path</c> entries.</param>
+    /// <param name="force">Recalculate even if the archive knows the unchanged file.</param>
+    /// <param name="algorithm">Algorithm to use; defaults to the one selected in the window.</param>
+    /// <returns>Number of files added to the queue.</returns>
+    public int EnqueueFiles(IEnumerable<string> filePaths, bool force = false, string? algorithm = null)
     {
-        var algorithm = (string)AlgorithmCombo.SelectedItem;
-        if (_queue.Enqueue(filePaths, algorithm) == 0)
-            return;
+        algorithm ??= (string)AlgorithmCombo.SelectedItem;
+        var added = _queue.Enqueue(filePaths, algorithm, force);
+        if (added == 0)
+            return 0;
 
         if (!_progressTimer.IsEnabled)
         {
@@ -105,6 +123,7 @@ public partial class MainWindow : Window
         }
 
         UpdateProgress();
+        return added;
     }
 
     private void UpdateProgress()
@@ -126,7 +145,18 @@ public partial class MainWindow : Window
         StatusText.Text = $"Berechne {names} ({current}/{_queue.TotalCount})...";
     }
 
-    private void Queue_FileCompleted(HashResult result) => _results.Insert(0, result);
+    private void Queue_FileCompleted(HashResult result)
+    {
+        if (!result.FromArchive)
+            HashArchive.Add(result);
+
+        // A file appears only once per algorithm in the list; the new result replaces the old row.
+        var key = HashArchive.Key(result.FilePath, result.Algorithm);
+        foreach (var existing in _results.Where(r => HashArchive.Key(r.FilePath, r.Algorithm) == key).ToList())
+            _results.Remove(existing);
+
+        _results.Insert(0, result);
+    }
 
     private void Queue_FileFailed(string filePath, Exception exc) =>
         _failures.Add($"{Path.GetFileName(filePath)}: {exc.Message}");
@@ -136,6 +166,7 @@ public partial class MainWindow : Window
         _progressTimer.Stop();
         ProgressBar.Visibility = Visibility.Collapsed;
         SaveResults();
+        SaveArchive();
 
         StatusText.Text = summary.Failed == 0
             ? $"{summary.Completed} Datei(en) berechnet"
@@ -167,15 +198,44 @@ public partial class MainWindow : Window
         }
     }
 
+    private void BtnAddPath_Click(object sender, RoutedEventArgs e) => AddPathFromInput();
+
+    private void PathInput_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            AddPathFromInput();
+            e.Handled = true;
+        }
+    }
+
+    private void AddPathFromInput()
+    {
+        // Accepts the path as copied from Explorer ("Als Pfad kopieren" adds quotes).
+        var path = PathInput.Text.Trim().Trim('"').Trim();
+        if (path.Length == 0)
+            return;
+
+        if (EnqueueFiles([path]) > 0)
+        {
+            PathInput.Clear();
+        }
+        else if (Directory.Exists(path))
+        {
+            StatusText.Text = "Der Ordner enthält keine Dateien";
+        }
+        else
+        {
+            StatusText.Text = $"Nicht gefunden: {path}";
+        }
+    }
+
     private void BtnClearHistory_Click(object sender, RoutedEventArgs e)
     {
-        if (MessageBox.Show("Verlauf wirklich löschen?", "Verlauf löschen",
-                MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-        {
-            _results.Clear();
-            SaveResults();
-            StatusText.Text = "Verlauf gelöscht";
-        }
+        // Only clears the visible list; the hashes stay in the archive.
+        _results.Clear();
+        SaveResults();
+        StatusText.Text = "Liste geleert – die Hashes bleiben im Archiv gespeichert";
     }
 
     private void Window_DragOver(object sender, DragEventArgs e)
@@ -220,6 +280,77 @@ public partial class MainWindow : Window
         SaveResults();
     }
 
+    private void DeleteEntryPermanently_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = ResultsGrid.SelectedItems.Cast<HashResult>().ToList();
+        if (selected.Count == 0)
+            return;
+
+        var question = selected.Count == 1
+            ? $"Hash von „{selected[0].FileName}“ endgültig löschen (auch aus dem Archiv)?"
+            : $"{selected.Count} Hashes endgültig löschen (auch aus dem Archiv)?";
+        if (MessageBox.Show(question, "Endgültig löschen",
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+
+        foreach (var item in selected)
+        {
+            _results.Remove(item);
+            HashArchive.Remove(item.FilePath, item.Algorithm);
+        }
+        SaveResults();
+        SaveArchive();
+        StatusText.Text = $"{selected.Count} Eintrag/Einträge endgültig gelöscht";
+    }
+
+    private void Recalculate_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = ResultsGrid.SelectedItems.Cast<HashResult>().ToList();
+        foreach (var group in selected.GroupBy(r => r.Algorithm))
+            EnqueueFiles(group.Select(r => r.FilePath), force: true, algorithm: group.Key);
+    }
+
+    private void Export_Click(object sender, RoutedEventArgs e)
+    {
+        var entries = ResultsGrid.SelectedItems.Count > 1
+            ? ResultsGrid.SelectedItems.Cast<HashResult>().ToList()
+            : _results.ToList();
+
+        ChecksumExport export;
+        try
+        {
+            export = ChecksumExport.Create(entries);
+        }
+        catch (InvalidOperationException exc)
+        {
+            MessageBox.Show(exc.Message, "Export", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Prüfsummendatei speichern",
+            FileName = export.SuggestedFileName,
+            DefaultExt = export.Extension,
+            Filter = $"Prüfsummendatei (*{export.Extension})|*{export.Extension}|Alle Dateien (*.*)|*.*",
+        };
+        if (export.LocalBaseDirectory != null && Directory.Exists(export.LocalBaseDirectory))
+            dialog.InitialDirectory = export.LocalBaseDirectory;
+
+        if (dialog.ShowDialog() != true)
+            return;
+
+        try
+        {
+            export.Save(dialog.FileName);
+            StatusText.Text = $"{export.Count} Prüfsumme(n) exportiert – prüfen mit: {export.Tool} -c {Path.GetFileName(dialog.FileName)}";
+        }
+        catch (Exception exc)
+        {
+            MessageBox.Show(exc.Message, "Fehler", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
     private void BtnThemeCycle_Click(object sender, RoutedEventArgs e)
     {
         var next = (ThemeMode)(((int)ThemeManager.Mode + 1) % 3);
@@ -245,4 +376,16 @@ public partial class MainWindow : Window
     }
 
     private void SaveResults() => ResultStore.Save([.. _results]);
+
+    private void SaveArchive()
+    {
+        try
+        {
+            HashArchive.Save();
+        }
+        catch (Exception exc)
+        {
+            StatusText.Text = $"Archiv konnte nicht gespeichert werden: {exc.Message}";
+        }
+    }
 }

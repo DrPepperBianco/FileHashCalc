@@ -9,19 +9,34 @@ public sealed class HashJob
 {
     private long _bytesDone;
 
-    public HashJob(string filePath, string algorithm, long size, string driveKey)
+    public HashJob(string filePath, string algorithm, long size, DateTime? lastWriteTimeUtc,
+        string driveKey, bool force, RemotePath? remote)
     {
         FilePath = filePath;
         Algorithm = algorithm;
         Size = size;
+        LastWriteTimeUtc = lastWriteTimeUtc;
         DriveKey = driveKey;
+        Force = force;
+        Remote = remote;
     }
 
     public string FilePath { get; }
-    public string FileName => Path.GetFileName(FilePath);
+    public string FileName => Remote?.FileName ?? Path.GetFileName(FilePath);
     public string Algorithm { get; }
+
+    /// <summary>File size; 0 for remote files, whose size is only known after hashing.</summary>
     public long Size { get; }
+
+    public DateTime? LastWriteTimeUtc { get; }
+
+    /// <summary>Drive root for local files, "user@host" for remote files.</summary>
     public string DriveKey { get; }
+
+    /// <summary>Recalculate even if the archive has a hash for the unchanged file.</summary>
+    public bool Force { get; }
+
+    public RemotePath? Remote { get; }
 
     /// <summary>Bytes processed so far. Written by the worker thread, read by the UI.</summary>
     public long BytesDone => Interlocked.Read(ref _bytesDone);
@@ -37,7 +52,8 @@ public sealed record HashQueueSummary(int Completed, int Failed);
 /// Central queue for all hash calculations.
 /// New files are appended to the running queue instead of starting a separate run.
 /// Files on different drives are hashed in parallel; files on the same drive one after another,
-/// so a single disk is not slowed down by concurrent reads.
+/// so a single disk is not slowed down by concurrent reads. Remote files are hashed in parallel
+/// per host. Unchanged files known to the <see cref="HashArchive"/> are not hashed again.
 /// </summary>
 /// <remarks>
 /// All members must be used from the UI thread. Only the hashing itself runs on the thread pool.
@@ -89,34 +105,46 @@ public sealed class HashQueue
         }
     }
 
-    /// <summary>Appends files to the queue and starts hashing them. Returns the number of files added.</summary>
-    public int Enqueue(IEnumerable<string> filePaths, string algorithm)
+    /// <summary>
+    /// Appends files to the queue and starts hashing them. Folders are added with all files in them,
+    /// <c>user@host:/path</c> entries are hashed on that machine via SSH.
+    /// Returns the number of files added.
+    /// </summary>
+    /// <param name="force">Recalculate even if the archive knows the unchanged file.</param>
+    public int Enqueue(IEnumerable<string> paths, string algorithm, bool force = false)
     {
         int added = 0;
 
-        foreach (var path in filePaths)
+        foreach (var path in ExpandPaths(paths))
         {
-            if (!File.Exists(path))
-                continue;
-
-            long size;
-            try
+            HashJob job;
+            if (RemotePath.TryParse(path, out var remote))
             {
-                size = new FileInfo(path).Length;
+                job = new HashJob(remote.ToString(), algorithm, 0, null, remote.Target, force, remote);
             }
-            catch (Exception)
+            else
             {
-                size = 0;
-            }
+                long size = 0;
+                DateTime? lastWrite = null;
+                try
+                {
+                    var info = new FileInfo(path);
+                    size = info.Length;
+                    lastWrite = info.LastWriteTimeUtc;
+                }
+                catch (Exception)
+                {
+                }
 
-            var job = new HashJob(path, algorithm, size, GetDriveKey(path));
+                job = new HashJob(path, algorithm, size, lastWrite, GetDriveKey(path), force, null);
+            }
 
             if (!_pending.TryGetValue(job.DriveKey, out var queue))
                 _pending[job.DriveKey] = queue = new Queue<HashJob>();
 
             queue.Enqueue(job);
             TotalCount++;
-            TotalBytes += size;
+            TotalBytes += job.Size;
             added++;
         }
 
@@ -149,9 +177,7 @@ public sealed class HashQueue
                 _running.Add(job);
                 try
                 {
-                    var progress = new DirectProgress(job.ReportFraction);
-                    var result = await Task.Run(() =>
-                        HashService.ComputeHashAsync(job.FilePath, job.Algorithm, progress));
+                    var result = await ComputeAsync(job);
 
                     CompletedCount++;
                     _completedBytes += job.Size;
@@ -177,6 +203,50 @@ public sealed class HashQueue
                 TotalCount = CompletedCount = FailedCount = 0;
                 TotalBytes = _completedBytes = 0;
                 Drained?.Invoke(summary);
+            }
+        }
+    }
+
+    private static async Task<HashResult> ComputeAsync(HashJob job)
+    {
+        var known = job.Force ? null : HashArchive.Find(job.FilePath, job.Algorithm);
+
+        if (job.Remote != null)
+            return await RemoteHashService.ComputeHashAsync(job.Remote, job.Algorithm, known);
+
+        if (known != null && known.FileSize == job.Size && known.LastWriteTimeUtc == job.LastWriteTimeUtc)
+        {
+            known.FromArchive = true;
+            job.ReportFraction(1);
+            return known;
+        }
+
+        var progress = new DirectProgress(job.ReportFraction);
+        var result = await Task.Run(() =>
+            HashService.ComputeHashAsync(job.FilePath, job.Algorithm, progress));
+        result.LastWriteTimeUtc = job.LastWriteTimeUtc;
+        return result;
+    }
+
+    /// <summary>Resolves folders to the files in them (including subfolders) and drops paths that do not exist.</summary>
+    private static IEnumerable<string> ExpandPaths(IEnumerable<string> paths)
+    {
+        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+
+        foreach (var raw in paths)
+        {
+            var path = raw.Trim().Trim('"');
+            if (path.Length == 0)
+                continue;
+
+            if (RemotePath.IsRemote(path) || File.Exists(path))
+            {
+                yield return path;
+            }
+            else if (Directory.Exists(path))
+            {
+                foreach (var file in Directory.EnumerateFiles(path, "*", options))
+                    yield return file;
             }
         }
     }
