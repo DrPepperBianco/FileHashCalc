@@ -103,7 +103,8 @@
                   AlternatingRowBackground="{DynamicResource GridRowAlt}"
                   BorderBrush="{DynamicResource GridBorder}" BorderThickness="1"
                   Foreground="{DynamicResource GridCellForeground}"
-                  LoadingRow="ResultsGrid_LoadingRow">
+                  LoadingRow="ResultsGrid_LoadingRow"
+                  ContextMenuOpening="ResultsGrid_ContextMenuOpening">
             <DataGrid.ColumnHeaderStyle>
                 <Style TargetType="DataGridColumnHeader">
                     <Setter Property="Background" Value="{DynamicResource GridHeaderBackground}"/>
@@ -125,7 +126,15 @@
                     <Separator/>
                     <MenuItem Header="Aus Liste entfernen" Click="RemoveEntry_Click"
                               ToolTip="Nur aus der Liste – der Hash bleibt im Archiv"/>
-                    <MenuItem Header="Endgültig löschen (auch aus Archiv)" Click="DeleteEntryPermanently_Click"/>
+                    <MenuItem Header="Hash vergessen (Liste und Archiv)" Click="ForgetHash_Click"
+                              ToolTip="Entfernt den gespeicherten Hash – die Datei selbst bleibt erhalten"/>
+                    <Separator/>
+                    <MenuItem Header="Datei löschen (Papierkorb)..." Click="DeleteFiles_Click"
+                              ToolTip="Verschiebt die markierten Dateien in den Papierkorb, z. B. nach dem Finden von Duplikaten"/>
+                    <!-- Only shown when Ctrl is held while opening the menu -->
+                    <MenuItem x:Name="MenuDeletePermanently" Header="Datei endgültig löschen (ohne Papierkorb)..."
+                              Click="DeleteFilesPermanently_Click" Visibility="Collapsed"
+                              ToolTip="Löscht die markierten Dateien sofort, ohne Papierkorb – nicht rückgängig zu machen"/>
                 </ContextMenu>
             </DataGrid.ContextMenu>
             <DataGrid.Columns>
@@ -196,9 +205,16 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <ProgressBar x:Name="ProgressBar" Height="18" Visibility="Collapsed"/>
-            <TextBlock x:Name="StatusText" Text="Bereit" VerticalAlignment="Center"
-                       Foreground="{DynamicResource SubtleForeground}" FontSize="11"/>
+            <!-- Status and progress; click (while busy) opens the queue window -->
+            <Grid x:Name="StatusArea" Margin="0,0,8,0" Background="Transparent"
+                  MouseLeftButtonUp="StatusArea_MouseLeftButtonUp"
+                  ToolTipService.InitialShowDelay="300" ToolTipOpening="StatusArea_ToolTipOpening"
+                  ToolTip="">
+                <ProgressBar x:Name="ProgressBar" Height="18" Visibility="Collapsed"/>
+                <TextBlock x:Name="StatusText" Text="Bereit" VerticalAlignment="Center" Margin="6,0"
+                           TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource SubtleForeground}" FontSize="11"/>
+            </Grid>
             <Button Grid.Column="1" Click="BtnSettings_Click"
                     ToolTip="Einstellungen" Padding="4" MinWidth="32" MinHeight="24"
                     Style="{StaticResource SmallButton}">

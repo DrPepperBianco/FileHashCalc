@@ -14,6 +14,7 @@ public partial class MainWindow : Window
 {
     private readonly ObservableCollection<HashResult> _results = [];
     private readonly HashQueue _queue = new();
+    private QueueWindow? _queueWindow;
     private readonly List<string> _failures = [];
     private readonly DispatcherTimer _progressTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private Dictionary<string, Brush?> _colorMap = new(StringComparer.OrdinalIgnoreCase);
@@ -119,6 +120,7 @@ public partial class MainWindow : Window
         {
             ProgressBar.Value = 0;
             ProgressBar.Visibility = Visibility.Visible;
+            StatusArea.Cursor = Cursors.Hand;
             _progressTimer.Start();
         }
 
@@ -142,7 +144,44 @@ public partial class MainWindow : Window
             _ => $"{running[0].FileName} und {running.Count - 1} weitere",
         };
         var current = Math.Min(_queue.DoneCount + Math.Max(running.Count, 1), _queue.TotalCount);
-        StatusText.Text = $"Berechne {names} ({current}/{_queue.TotalCount})...";
+        StatusText.Text = $"Berechne {names} ({current}/{_queue.TotalCount}) – Klick für Details";
+    }
+
+    private void StatusArea_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_queue.IsBusy)
+            return;
+
+        if (_queueWindow == null)
+        {
+            _queueWindow = new QueueWindow(_queue) { Owner = this };
+            _queueWindow.Closed += (_, _) => _queueWindow = null;
+            _queueWindow.Show();
+        }
+        else
+        {
+            if (_queueWindow.WindowState == WindowState.Minimized)
+                _queueWindow.WindowState = WindowState.Normal;
+            _queueWindow.Activate();
+        }
+    }
+
+    private void StatusArea_ToolTipOpening(object sender, ToolTipEventArgs e)
+    {
+        if (!_queue.IsBusy)
+        {
+            e.Handled = true;   // no tooltip while idle
+            return;
+        }
+
+        var lines = _queue.Running.Select(j => $"▶ {j.FileName}  ({j.DriveKey})").ToList();
+        const int maxPending = 5;
+        lines.AddRange(_queue.Pending.Take(maxPending).Select(j => $"   {j.FileName}"));
+        if (_queue.Pending.Count > maxPending)
+            lines.Add($"   … und {_queue.Pending.Count - maxPending} weitere");
+        lines.Add("");
+        lines.Add("Klicken öffnet die Warteschlange");
+        StatusArea.ToolTip = string.Join(Environment.NewLine, lines);
     }
 
     private void Queue_FileCompleted(HashResult result)
@@ -165,6 +204,7 @@ public partial class MainWindow : Window
     {
         _progressTimer.Stop();
         ProgressBar.Visibility = Visibility.Collapsed;
+        StatusArea.Cursor = null;
         SaveResults();
         SaveArchive();
 
@@ -280,16 +320,17 @@ public partial class MainWindow : Window
         SaveResults();
     }
 
-    private void DeleteEntryPermanently_Click(object sender, RoutedEventArgs e)
+    private void ForgetHash_Click(object sender, RoutedEventArgs e)
     {
         var selected = ResultsGrid.SelectedItems.Cast<HashResult>().ToList();
         if (selected.Count == 0)
             return;
 
-        var question = selected.Count == 1
-            ? $"Hash von „{selected[0].FileName}“ endgültig löschen (auch aus dem Archiv)?"
-            : $"{selected.Count} Hashes endgültig löschen (auch aus dem Archiv)?";
-        if (MessageBox.Show(question, "Endgültig löschen",
+        var question = (selected.Count == 1
+                ? $"Hash von „{selected[0].FileName}“ vergessen?"
+                : $"{selected.Count} Hashes vergessen?")
+            + "\n\nDer Eintrag wird aus Liste und Archiv entfernt. Die Datei selbst bleibt erhalten.";
+        if (MessageBox.Show(question, "Hash vergessen",
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
 
@@ -300,7 +341,145 @@ public partial class MainWindow : Window
         }
         SaveResults();
         SaveArchive();
-        StatusText.Text = $"{selected.Count} Eintrag/Einträge endgültig gelöscht";
+        StatusText.Text = $"{selected.Count} Hash(es) vergessen";
+    }
+
+    private void ResultsGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e) =>
+        MenuDeletePermanently.Visibility = Keyboard.Modifiers.HasFlag(ModifierKeys.Control)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+    private void DeleteFiles_Click(object sender, RoutedEventArgs e) => DeleteSelectedFiles(permanently: false);
+
+    private void DeleteFilesPermanently_Click(object sender, RoutedEventArgs e) => DeleteSelectedFiles(permanently: true);
+
+    private void DeleteSelectedFiles(bool permanently)
+    {
+        var selected = ResultsGrid.SelectedItems.Cast<HashResult>().ToList();
+        if (selected.Count == 0)
+            return;
+
+        var remote = selected.Where(r => RemotePath.IsRemote(r.FilePath)).ToList();
+        var local = selected.Except(remote)
+            .GroupBy(r => HashArchive.Key(r.FilePath, ""))   // one entry per file, even with several algorithms
+            .Select(g => g.First())
+            .Where(r => File.Exists(r.FilePath))
+            .ToList();
+
+        if (local.Count == 0)
+        {
+            MessageBox.Show(remote.Count > 0
+                    ? "Dateien auf anderen Rechnern (SSH) können hier nicht gelöscht werden."
+                    : "Die markierten Dateien existieren nicht mehr.",
+                "Datei löschen", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var deletePaths = new HashSet<string>(local.Select(r => HashArchive.Key(r.FilePath, "")));
+        bool WillBeDeleted(HashResult r) => deletePaths.Contains(HashArchive.Key(r.FilePath, ""));
+
+        // Safety net for duplicates: warn if no other copy of a content remains in the list.
+        var lastCopies = local
+            .Where(r => !_results.Any(o =>
+                !WillBeDeleted(o) &&
+                string.Equals(o.Algorithm, r.Algorithm, StringComparison.Ordinal) &&
+                string.Equals(o.Hash, r.Hash, StringComparison.OrdinalIgnoreCase) &&
+                (RemotePath.IsRemote(o.FilePath) || File.Exists(o.FilePath))))
+            .ToList();
+
+        const int maxListed = 10;
+        var message = new System.Text.StringBuilder();
+        if (permanently)
+            message.AppendLine(local.Count == 1
+                ? "Diese Datei ENDGÜLTIG löschen (ohne Papierkorb)?"
+                : $"Diese {local.Count} Dateien ENDGÜLTIG löschen (ohne Papierkorb)?");
+        else
+            message.AppendLine(local.Count == 1
+                ? "Diese Datei in den Papierkorb verschieben?"
+                : $"Diese {local.Count} Dateien in den Papierkorb verschieben?");
+        message.AppendLine();
+        foreach (var r in local.Take(maxListed))
+            message.AppendLine("• " + r.FilePath);
+        if (local.Count > maxListed)
+            message.AppendLine($"• … und {local.Count - maxListed} weitere");
+
+        if (lastCopies.Count > 0)
+        {
+            message.AppendLine();
+            message.AppendLine(lastCopies.Count == local.Count
+                ? "⚠ Achtung: Von keiner dieser Dateien bleibt eine Kopie mit gleichem Hash in der Liste übrig!"
+                : $"⚠ Achtung: Von {lastCopies.Count} dieser Dateien bleibt keine Kopie mit gleichem Hash in der Liste übrig:");
+            if (lastCopies.Count != local.Count)
+            {
+                foreach (var r in lastCopies.Take(maxListed))
+                    message.AppendLine("   " + r.FileName);
+            }
+        }
+
+        if (remote.Count > 0)
+        {
+            message.AppendLine();
+            message.AppendLine($"({remote.Count} Datei(en) auf anderen Rechnern werden übersprungen.)");
+        }
+
+        if (permanently)
+        {
+            message.AppendLine();
+            message.AppendLine("Das kann nicht rückgängig gemacht werden.");
+        }
+
+        if (MessageBox.Show(message.ToString(), permanently ? "Datei endgültig löschen" : "Datei löschen",
+                MessageBoxButton.YesNo,
+                permanently || lastCopies.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Question,
+                MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        bool completed;
+        var errors = new List<string>();
+        if (permanently)
+        {
+            foreach (var r in local)
+            {
+                try
+                {
+                    File.Delete(r.FilePath);
+                }
+                catch (Exception exc)
+                {
+                    errors.Add($"{r.FileName}: {exc.Message}");
+                }
+            }
+            completed = errors.Count == 0;
+        }
+        else
+        {
+            var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            completed = RecycleBin.MoveToRecycleBin(local.Select(r => r.FilePath), handle);
+        }
+
+        // Remove list and archive entries of all files that are gone now (all algorithms).
+        var gone = deletePaths.Where(key => !local.Any(r => HashArchive.Key(r.FilePath, "") == key && File.Exists(r.FilePath))).ToHashSet();
+        var removedEntries = _results.Where(r => !RemotePath.IsRemote(r.FilePath) && gone.Contains(HashArchive.Key(r.FilePath, ""))).ToList();
+        foreach (var entry in removedEntries)
+        {
+            _results.Remove(entry);
+            HashArchive.Remove(entry.FilePath, entry.Algorithm);
+        }
+        foreach (var r in local.Where(r => gone.Contains(HashArchive.Key(r.FilePath, ""))))
+        {
+            foreach (var algorithm in HashService.SupportedAlgorithms)
+                HashArchive.Remove(r.FilePath, algorithm);
+        }
+        SaveResults();
+        SaveArchive();
+
+        StatusText.Text = completed
+            ? (permanently ? $"{gone.Count} Datei(en) endgültig gelöscht" : $"{gone.Count} Datei(en) in den Papierkorb verschoben")
+            : $"{gone.Count} von {local.Count} Datei(en) gelöscht – Vorgang abgebrochen oder fehlgeschlagen";
+
+        if (errors.Count > 0)
+            MessageBox.Show(string.Join(Environment.NewLine, errors.Take(maxListed)),
+                "Nicht gelöscht", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
     private void Recalculate_Click(object sender, RoutedEventArgs e)
