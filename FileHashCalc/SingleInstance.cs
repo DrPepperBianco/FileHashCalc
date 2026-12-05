@@ -10,13 +10,17 @@ public sealed class SingleInstance : IDisposable
 
     private readonly Mutex _mutex;
     private readonly bool _isFirst;
+    private bool _ownsMutex;
+    private bool _disposed;
     private CancellationTokenSource? _cts;
 
     public event Action<string[]>? FilesReceived;
 
     public SingleInstance()
     {
+        // Only the first instance owns the mutex; later instances must not release it.
         _mutex = new Mutex(true, MutexName, out _isFirst);
+        _ownsMutex = _isFirst;
     }
 
     public bool IsFirstInstance => _isFirst;
@@ -74,11 +78,32 @@ public sealed class SingleInstance : IDisposable
         }
     }
 
+    /// <summary>
+    /// Stops listening and releases the mutex if this instance owns it.
+    /// Safe to call more than once (a second instance disposes in OnStartup and again in OnExit).
+    /// </summary>
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
+
         _cts?.Cancel();
         _cts?.Dispose();
-        _mutex.ReleaseMutex();
+
+        if (_ownsMutex)
+        {
+            _ownsMutex = false;
+            try
+            {
+                _mutex.ReleaseMutex();
+            }
+            catch (ApplicationException)
+            {
+                // Called from a thread that does not own the mutex; it is freed when the process exits.
+            }
+        }
+
         _mutex.Dispose();
     }
 }
