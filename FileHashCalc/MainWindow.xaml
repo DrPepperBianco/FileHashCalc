@@ -196,9 +196,16 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <ProgressBar x:Name="ProgressBar" Height="18" Visibility="Collapsed"/>
-            <TextBlock x:Name="StatusText" Text="Bereit" VerticalAlignment="Center"
-                       Foreground="{DynamicResource SubtleForeground}" FontSize="11"/>
+            <!-- Status and progress; click (while busy) opens the queue window -->
+            <Grid x:Name="StatusArea" Margin="0,0,8,0" Background="Transparent"
+                  MouseLeftButtonUp="StatusArea_MouseLeftButtonUp"
+                  ToolTipService.InitialShowDelay="300" ToolTipOpening="StatusArea_ToolTipOpening"
+                  ToolTip="">
+                <ProgressBar x:Name="ProgressBar" Height="18" Visibility="Collapsed"/>
+                <TextBlock x:Name="StatusText" Text="Bereit" VerticalAlignment="Center" Margin="6,0"
+                           TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource SubtleForeground}" FontSize="11"/>
+            </Grid>
             <Button Grid.Column="1" Click="BtnSettings_Click"
                     ToolTip="Einstellungen" Padding="4" MinWidth="32" MinHeight="24"
                     Style="{StaticResource SmallButton}">

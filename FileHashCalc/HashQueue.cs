@@ -60,7 +60,9 @@ public sealed record HashQueueSummary(int Completed, int Failed);
 /// </remarks>
 public sealed class HashQueue
 {
-    private readonly Dictionary<string, Queue<HashJob>> _pending = new(StringComparer.OrdinalIgnoreCase);
+    // One ordered list for all drives: the position is the priority. Each drive worker takes the
+    // first waiting job of its drive, so reordering works across drives.
+    private readonly List<HashJob> _pending = [];
     private readonly HashSet<string> _activeDrives = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<HashJob> _running = [];
 
@@ -85,6 +87,58 @@ public sealed class HashQueue
 
     /// <summary>Files currently being hashed (at most one per drive).</summary>
     public IReadOnlyList<HashJob> Running => _running;
+
+    /// <summary>Files waiting to be hashed, in the order they will be processed.</summary>
+    public IReadOnlyList<HashJob> Pending => _pending;
+
+    /// <summary>Moves a waiting file one position up (earlier).</summary>
+    public void MoveUp(HashJob job) => Move(job, -1);
+
+    /// <summary>Moves a waiting file one position down (later).</summary>
+    public void MoveDown(HashJob job) => Move(job, +1);
+
+    /// <summary>Moves waiting files to the front of the queue, keeping their order.</summary>
+    public void MoveToFront(IReadOnlyList<HashJob> jobs)
+    {
+        var selected = _pending.Where(jobs.Contains).ToList();
+        _pending.RemoveAll(selected.Contains);
+        _pending.InsertRange(0, selected);
+    }
+
+    /// <summary>Moves waiting files to the end of the queue, keeping their order.</summary>
+    public void MoveToEnd(IReadOnlyList<HashJob> jobs)
+    {
+        var selected = _pending.Where(jobs.Contains).ToList();
+        _pending.RemoveAll(selected.Contains);
+        _pending.AddRange(selected);
+    }
+
+    /// <summary>Removes waiting files from the queue. Files already being hashed are not affected.</summary>
+    public int Remove(IReadOnlyList<HashJob> jobs)
+    {
+        int removed = 0;
+        foreach (var job in jobs)
+        {
+            if (_pending.Remove(job))
+            {
+                TotalCount--;
+                TotalBytes -= job.Size;
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    private void Move(HashJob job, int offset)
+    {
+        var index = _pending.IndexOf(job);
+        var target = index + offset;
+        if (index < 0 || target < 0 || target >= _pending.Count)
+            return;
+
+        _pending.RemoveAt(index);
+        _pending.Insert(target, job);
+    }
 
     /// <summary>Overall progress of all queued files between 0 and 1, weighted by file size.</summary>
     public double Progress
@@ -139,10 +193,7 @@ public sealed class HashQueue
                 job = new HashJob(path, algorithm, size, lastWrite, GetDriveKey(path), force, null);
             }
 
-            if (!_pending.TryGetValue(job.DriveKey, out var queue))
-                _pending[job.DriveKey] = queue = new Queue<HashJob>();
-
-            queue.Enqueue(job);
+            _pending.Add(job);
             TotalCount++;
             TotalBytes += job.Size;
             added++;
@@ -154,7 +205,7 @@ public sealed class HashQueue
 
     private void StartWorkers()
     {
-        foreach (var driveKey in _pending.Keys)
+        foreach (var driveKey in _pending.Select(j => j.DriveKey).Distinct(StringComparer.OrdinalIgnoreCase).ToList())
         {
             if (_activeDrives.Add(driveKey))
                 _ = RunDriveAsync(driveKey);
@@ -168,11 +219,14 @@ public sealed class HashQueue
 
         try
         {
-            while (_pending.TryGetValue(driveKey, out var queue))
+            while (true)
             {
-                var job = queue.Dequeue();
-                if (queue.Count == 0)
-                    _pending.Remove(driveKey);
+                var index = _pending.FindIndex(j => string.Equals(j.DriveKey, driveKey, StringComparison.OrdinalIgnoreCase));
+                if (index < 0)
+                    break;
+
+                var job = _pending[index];
+                _pending.RemoveAt(index);
 
                 _running.Add(job);
                 try

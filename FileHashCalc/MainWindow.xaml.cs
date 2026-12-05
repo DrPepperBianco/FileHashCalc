@@ -14,6 +14,7 @@ public partial class MainWindow : Window
 {
     private readonly ObservableCollection<HashResult> _results = [];
     private readonly HashQueue _queue = new();
+    private QueueWindow? _queueWindow;
     private readonly List<string> _failures = [];
     private readonly DispatcherTimer _progressTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private Dictionary<string, Brush?> _colorMap = new(StringComparer.OrdinalIgnoreCase);
@@ -119,6 +120,7 @@ public partial class MainWindow : Window
         {
             ProgressBar.Value = 0;
             ProgressBar.Visibility = Visibility.Visible;
+            StatusArea.Cursor = Cursors.Hand;
             _progressTimer.Start();
         }
 
@@ -142,7 +144,44 @@ public partial class MainWindow : Window
             _ => $"{running[0].FileName} und {running.Count - 1} weitere",
         };
         var current = Math.Min(_queue.DoneCount + Math.Max(running.Count, 1), _queue.TotalCount);
-        StatusText.Text = $"Berechne {names} ({current}/{_queue.TotalCount})...";
+        StatusText.Text = $"Berechne {names} ({current}/{_queue.TotalCount}) – Klick für Details";
+    }
+
+    private void StatusArea_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_queue.IsBusy)
+            return;
+
+        if (_queueWindow == null)
+        {
+            _queueWindow = new QueueWindow(_queue) { Owner = this };
+            _queueWindow.Closed += (_, _) => _queueWindow = null;
+            _queueWindow.Show();
+        }
+        else
+        {
+            if (_queueWindow.WindowState == WindowState.Minimized)
+                _queueWindow.WindowState = WindowState.Normal;
+            _queueWindow.Activate();
+        }
+    }
+
+    private void StatusArea_ToolTipOpening(object sender, ToolTipEventArgs e)
+    {
+        if (!_queue.IsBusy)
+        {
+            e.Handled = true;   // no tooltip while idle
+            return;
+        }
+
+        var lines = _queue.Running.Select(j => $"▶ {j.FileName}  ({j.DriveKey})").ToList();
+        const int maxPending = 5;
+        lines.AddRange(_queue.Pending.Take(maxPending).Select(j => $"   {j.FileName}"));
+        if (_queue.Pending.Count > maxPending)
+            lines.Add($"   … und {_queue.Pending.Count - maxPending} weitere");
+        lines.Add("");
+        lines.Add("Klicken öffnet die Warteschlange");
+        StatusArea.ToolTip = string.Join(Environment.NewLine, lines);
     }
 
     private void Queue_FileCompleted(HashResult result)
@@ -165,6 +204,7 @@ public partial class MainWindow : Window
     {
         _progressTimer.Stop();
         ProgressBar.Visibility = Visibility.Collapsed;
+        StatusArea.Cursor = null;
         SaveResults();
         SaveArchive();
 
