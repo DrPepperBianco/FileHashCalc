@@ -5,12 +5,12 @@ namespace FileHashCalc;
 
 public sealed class SingleInstance : IDisposable
 {
-    private const string MutexName = "FileHashCalc_SingleInstance";
+    // Older versions created a Mutex under this name; see constructor.
+    private const string InstanceName = "FileHashCalc_SingleInstance";
     private const string PipeName = "FileHashCalc_Pipe";
 
-    private readonly Mutex _mutex;
+    private readonly Semaphore? _instanceMarker;
     private readonly bool _isFirst;
-    private bool _ownsMutex;
     private bool _disposed;
     private CancellationTokenSource? _cts;
 
@@ -18,9 +18,18 @@ public sealed class SingleInstance : IDisposable
 
     public SingleInstance()
     {
-        // Only the first instance owns the mutex; later instances must not release it.
-        _mutex = new Mutex(true, MutexName, out _isFirst);
-        _ownsMutex = _isFirst;
+        // The named semaphore only marks that an instance is running: whoever creates it is the first
+        // instance. It is never waited on or released, so (unlike a mutex) there is no thread affinity;
+        // it disappears when the last handle is closed, at the latest when the process exits.
+        try
+        {
+            _instanceMarker = new Semaphore(0, 1, InstanceName, out _isFirst);
+        }
+        catch (WaitHandleCannotBeOpenedException)
+        {
+            // An older version holds a Mutex with this name, so an instance is already running.
+            _isFirst = false;
+        }
     }
 
     public bool IsFirstInstance => _isFirst;
@@ -79,8 +88,8 @@ public sealed class SingleInstance : IDisposable
     }
 
     /// <summary>
-    /// Stops listening and releases the mutex if this instance owns it.
-    /// Safe to call more than once (a second instance disposes in OnStartup and again in OnExit).
+    /// Stops listening and closes the instance marker. Can be called from any thread and more than once
+    /// (a second instance disposes in OnStartup and again in OnExit).
     /// </summary>
     public void Dispose()
     {
@@ -90,20 +99,6 @@ public sealed class SingleInstance : IDisposable
 
         _cts?.Cancel();
         _cts?.Dispose();
-
-        if (_ownsMutex)
-        {
-            _ownsMutex = false;
-            try
-            {
-                _mutex.ReleaseMutex();
-            }
-            catch (ApplicationException)
-            {
-                // Called from a thread that does not own the mutex; it is freed when the process exits.
-            }
-        }
-
-        _mutex.Dispose();
+        _instanceMarker?.Dispose();
     }
 }
