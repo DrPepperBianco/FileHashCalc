@@ -14,6 +14,7 @@ public sealed class SingleInstance : IDisposable
     private bool _disposed;
     private CancellationTokenSource? _cts;
 
+    /// <summary>Raised on a background thread; the array is empty if the app was started again without files.</summary>
     public event Action<string[]>? FilesReceived;
 
     public SingleInstance()
@@ -68,13 +69,10 @@ public sealed class SingleInstance : IDisposable
                 await server.WaitForConnectionAsync(ct);
                 using var reader = new StreamReader(server);
 
+                // An empty line means: started again without files (just bring the window to the front).
                 var line = await reader.ReadLineAsync(ct);
-                if (!string.IsNullOrEmpty(line))
-                {
-                    var files = line.Split('|', StringSplitOptions.RemoveEmptyEntries);
-                    if (files.Length > 0)
-                        FilesReceived?.Invoke(files);
-                }
+                if (line != null)
+                    FilesReceived?.Invoke(line.Split('|', StringSplitOptions.RemoveEmptyEntries));
             }
             catch (OperationCanceledException)
             {
